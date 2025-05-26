@@ -13,13 +13,17 @@ static const uint8_t D10  = 1;
 */
 
 
-#define Dallas_DS18B20  // Is there a DS18B20 attached
+//#define Dallas_DS18B20  // Is there a DS18B20 attached
+#define Sensirion_SHT21             // Is there a SHT21, HTU21, 
 #include "config.h"
 #include <ESP8266WiFi.h>
 #include <PubSubClient.h>
 #include <Streaming.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
+
+#include <Wire.h>
+#include <SHT2x.h>
 
 
 #define R0 2            // Relay 0 D4
@@ -42,10 +46,14 @@ long rssi;
 const long interval = 60000;
 
 WiFiClient espClient;
+
 PubSubClient client(espClient);
 #ifdef Dallas_DS18B20
   OneWire oneWire(ONE_WIRE_BUS);
   DallasTemperature DS18B20(&oneWire);
+#endif
+#ifdef Sensirion_SHT21
+  SHT2x sht;
 #endif
 
 void setup() {
@@ -53,6 +61,7 @@ void setup() {
   Serial.begin(115200);
   // setup WiFi
   setup_wifi();
+  
   #ifdef Dallas_DS18B20
     DS18B20.begin();
   #endif
@@ -62,6 +71,10 @@ void setup() {
   pinMode(R1, OUTPUT);    
   digitalWrite(R0, LOW);
   digitalWrite(R1, LOW);
+
+  #ifdef Sensirion_SHT21
+    Wire.begin(D2, D1);  // SDA, SCL
+  #endif
   ESP.wdtEnable(10000);
 }
 
@@ -196,6 +209,15 @@ void send_messure_data(){
     dtostrf(temperature, 6, 2, result);
   #endif
   
+  #ifdef Sensirion_SHT21
+    sht.read();
+    float temperature = sht.getTemperature(); 
+    float humidity = sht.getHumidity();
+    /*Serial.print(temperature, 1);
+    Serial.print("\t");
+    Serial.println(humidity, 1);*/
+  #endif
+
   readingIn = analogRead(AnalogIn);    // read the input pin
   rssi = WiFi.RSSI();
   // Convert data to JSON string 
@@ -205,6 +227,10 @@ void send_messure_data(){
     "\"temperature\": \"" + String(temperature) + "\","
   #endif
   "\"rssi\": \"" + String(rssi) + "\","
+  #ifdef Sensirion_SHT21
+    "\"temperature\": \"" + String(temperature) + "\","
+    "\"humidity\": \"" + String(humidity) + "\","
+    #endif
   "\"analog\": \"" + String(readingIn) + "\","
   "\"relay_1\": \"" + digitalRead(R0) + "\","
   "\"relay_2\": \"" + digitalRead(R1) + "\"}";
