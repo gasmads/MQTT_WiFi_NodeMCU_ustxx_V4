@@ -13,8 +13,8 @@ static const uint8_t D10  = 1;
 */
 
 
-//#define Dallas_DS18B20  // Is there a DS18B20 attached
-#define Sensirion_SHT21             // Is there a SHT21, HTU21, 
+#define Dallas_DS18B20  // Is there a DS18B20 attached
+//#define Sensirion_SHT21             // Is there a SHT21, HTU21, 
 #include "config.h"
 #include <ESP8266WiFi.h>
 #include <PubSubClient.h>
