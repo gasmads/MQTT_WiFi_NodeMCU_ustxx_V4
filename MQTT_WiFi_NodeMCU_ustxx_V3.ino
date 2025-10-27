@@ -32,28 +32,26 @@ static const uint8_t D10  = 1;
 #define R1 14           // Relay 1 D5
 
 #define SLEEP_DELAY_IN_SECONDS  10
-#define ONE_WIRE_BUS 4  // DS18B20 on arduino GPIO04 corresponds to D2 on physical board
+#define ONE_WIRE_BUS 4  // DS18B20 on GPIO04 = D2
 #define MQTT_MAX_PACKET_SIZE 256
 
 const int AnalogIn  = A0;
 int readingIn = 0;
 const char* mqtt_server;
 
-// Generally, you should use "unsigned long" for variables that hold time
-// The value will quickly become too large for an int to store
-unsigned long previousMillis = 0;        // will store last time LED was updated
+// Timing
+unsigned long previousMillis = 0;
 long rssi;
-
-// constants won't change :
-const long interval = 60000;
+const long interval = 60000;  // send data hvert minut
 
 WiFiClient espClient;
-
 PubSubClient client(espClient);
+
 #ifdef Dallas_DS18B20
   OneWire oneWire(ONE_WIRE_BUS);
   DallasTemperature DS18B20(&oneWire);
 #endif
+
 #ifdef Sensirion_SHT21
   SHT2x sht;
 #endif
@@ -62,17 +60,21 @@ PubSubClient client(espClient);
   Adafruit_AHTX0 aht;
 #endif
 
+
+// -----------------------------------------
+// SETUP
+// -----------------------------------------
 void setup() {
-  // setup serial port
   Serial.begin(115200);
-  // setup WiFi
-  setup_wifi();
+  setup_wifi();  // initial WiFi forbindelse
   
   #ifdef Dallas_DS18B20
     DS18B20.begin();
   #endif
+  
   client.setServer(mqtt_server, 1883);
   client.setCallback(callback);
+  
   pinMode(R0, OUTPUT);    
   pinMode(R1, OUTPUT);    
   digitalWrite(R0, LOW);
@@ -89,34 +91,33 @@ void setup() {
     }
     Serial.println("AHT20 sensor fundet");
   #endif
-  ESP.wdtEnable(10000);
+  ESP.wdtEnable(10000); // watchdog
 }
 
+
+// -----------------------------------------
+// WiFi-opsætning
+// -----------------------------------------
 void setup_wifi() {
   delay(10);
-  // Sæt hostnavn FØR WiFi forbindes
-  //WiFi.setHostname(hostname);  // ESP32
   WiFi.hostname(hostname); // ESP8266
-
-  // We start by connecting to a WiFi network
 
   for(int i=0; i<(sizeof(ap)/sizeof(ap[0])); i++){
     Serial.println();
     Serial.print("Connecting to ");
     Serial.println(ap[i].ssid);
     
-    WiFi.begin(ap[i].ssid,ap[i].password);
+    WiFi.begin(ap[i].ssid, ap[i].password);
     int retry = 0;
     while (WiFi.status() != WL_CONNECTED && retry < 20) {
       delay(500);
       Serial.print(".");
       retry++;
     }
-      //  Serial.println(ap[i].ssid);
-      if(WiFi.status() == WL_CONNECTED ){
-        mqtt_server = ap[i].mqtt_server;
-        break;
-      }
+    if(WiFi.status() == WL_CONNECTED ){
+      mqtt_server = ap[i].mqtt_server;
+      break;
+    }
   } 
   Serial.println("");
   Serial.println("WiFi connected");
@@ -127,31 +128,22 @@ void setup_wifi() {
   Serial.println(rssi);
   Serial.print("Hostname: ");
   Serial.println(WiFi.hostname());
+  WiFi.setAutoReconnect(true);  // automatisk genforbindelse
+  WiFi.persistent(true);
 }
 
-/*
-#ifdef Dallas_DS18B20
-  float getTemperature() {
-    float temp;
-    do {
-      DS18B20.requestTemperatures(); 
-      temp = DS18B20.getTempCByIndex(0);
-      delay(100);
-    } while (temp == 85.0 || temp == (-127.0));
-    return temp;
-  }
-#endif
-*/
 
+// -----------------------------------------
+// MQTT Callback
+// -----------------------------------------
 void callback(char* topic, byte* payload, unsigned int length) {
   char message_buff[100];
-  int i = 0;
   int x = 0;
   Serial.print("Message arrived [");
   Serial.print(topic);
   Serial.print("] ");
+
   for (int i = 0; i < length; i++) {
-    //Serial.print((char)payload[i]);
     message_buff[i] = payload[i];
     x++;
   }
@@ -160,43 +152,36 @@ void callback(char* topic, byte* payload, unsigned int length) {
   String strTopic = String(topic);
   Serial.println("Payload: " + msgString);
 
- 
   switch (msgString[0]){
-    case '0':     //Det er et alle kald
-    if(msgString[2]=='1'){
-      digitalWrite(R0, HIGH);
-      digitalWrite(R1, HIGH);
-    }
-    else{
-      digitalWrite(R0, LOW);
-      digitalWrite(R1, LOW);
-    }
+    case '0':
+      if(msgString[2]=='1'){
+        digitalWrite(R0, HIGH);
+        digitalWrite(R1, HIGH);
+      } else {
+        digitalWrite(R0, LOW);
+        digitalWrite(R1, LOW);
+      }
     break;
+
     case '1':
-    if(msgString[2]=='1'){
-      digitalWrite(R0, HIGH);
-    }
-    else{
-      digitalWrite(R0, LOW);
-    }
+      digitalWrite(R0, msgString[2]=='1' ? HIGH : LOW);
     break;
+
     case '2':
-    if(msgString[2]=='1'){
-      digitalWrite(R1, HIGH);
-    }
-    else{
-      digitalWrite(R1, LOW);
-    }
+      digitalWrite(R1, msgString[2]=='1' ? HIGH : LOW);
     break;
   }
+
   send_messure_data();
 }
 
-void send_messure_data(){
-  // read the input pin
 
+// -----------------------------------------
+// Send måledata til MQTT
+// -----------------------------------------
+void send_messure_data(){
   #ifdef Dallas_DS18B20
-    char result[8]; // Buffer big enough for 7-character float 
+    char result[8];
     float temperature = getTemperature();
     dtostrf(temperature, 6, 2, result);
   #endif
@@ -205,30 +190,22 @@ void send_messure_data(){
     sht.read();
     float temperature = sht.getTemperature(); 
     float humidity = sht.getHumidity();
-    /*Serial.print(temperature, 1);
-    Serial.print("\t");
-    Serial.println(humidity, 1);*/
   #endif
 
   #ifdef Adafruit_AHT0
     sensors_event_t humidity, temp;
-    aht.getEvent(&humidity, &temp);  // læs målingerne
+    aht.getEvent(&humidity, &temp);
 
     char tempString[8];
     dtostrf(temp.temperature, 1, 2, tempString);
-   // client.publish(mqtt_topic_temp, tempString);
 
     char humString[8];
     dtostrf(humidity.relative_humidity, 1, 2, humString);
-   // client.publish(mqtt_topic_hum, humString);
-
-    //Serial.print("Temp: "); Serial.print(temp.temperature); Serial.print(" °C\t");
-    //Serial.print("Fugt: "); Serial.print(humidity.relative_humidity); Serial.println(" %");
   #endif
 
-  readingIn = analogRead(AnalogIn);    // read the input pin
+  readingIn = analogRead(AnalogIn);
   rssi = WiFi.RSSI();
-  // Convert data to JSON string 
+
   String json =
   "{"
   #ifdef Dallas_DS18B20
@@ -238,68 +215,111 @@ void send_messure_data(){
   #ifdef Sensirion_SHT21
     "\"temperature\": \"" + String(temperature) + "\","
     "\"humidity\": \"" + String(humidity) + "\","
-    #endif
-
+  #endif
   #ifdef Adafruit_AHT0
-    "\"temperature\": \"" + tempString + "\","
-    "\"humidity\": \"" + humString + "\","
+    "\"temperature\": \"" + String(temp.temperature) + "\","
+    "\"humidity\": \"" + String(humidity.relative_humidity) + "\","
   #endif
   "\"analog\": \"" + String(readingIn) + "\","
   "\"relay_1\": \"" + digitalRead(R0) + "\","
   "\"relay_2\": \"" + digitalRead(R1) + "\"}";
-  // Convert JSON string to character array
-  // Serial.print("json length: ");
-  // Serial.println(json.length()+1);
+
   char jsonChar[200];
   json.toCharArray(jsonChar, json.length()+1);
 
-  if( client.publish(mqtt_topic,jsonChar)){
+  if( client.publish(mqtt_topic, jsonChar)){
     Serial.println(json); 
-  }
-  else{
-    Serial.println("Ikke Sendt");      
+  } else {
+    Serial.println("Ikke sendt (MQTT-fejl)");
   }
 }
 
 
+// -----------------------------------------
+// MQTT Genforbindelse
+// -----------------------------------------
 void reconnect() {
-  // Loop until we're reconnected
   while (!client.connected()) {
     Serial.print("Attempting MQTT connection...");
-    // Attempt to connect
-    Serial.println (mqtt_username);
-    //Serial.println (mqtt_password);
     if (client.connect(mqtt_id, mqtt_username, mqtt_password)) {
       Serial.println("connected");
       client.subscribe(mqtt_subscribe);  
       Serial.println("subscribe");
-      //client.publish(mqtt_topic, "Så er vi igang");
       send_messure_data();
-    }
-    else {
+    } else {
       Serial.print("failed, rc=");
       Serial.print(client.state());
-      Serial.println(" try again in 5 seconds");
-      // Wait 5 seconds before retrying
+      Serial.println(" prøver igen om 5 sek.");
       delay(5000);
     }
   }
 }
 
 
+// -----------------------------------------
+// NYT: WiFi-status kontrol og gendannelse
+// -----------------------------------------
+void check_wifi_connection() {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("WiFi mistet! Forsøger at genoprette...");
+
+    WiFi.disconnect();
+    delay(1000);
+
+    for(int i=0; i<(sizeof(ap)/sizeof(ap[0])); i++){
+      Serial.print("Forsøger at forbinde til ");
+      Serial.println(ap[i].ssid);
+      
+      WiFi.begin(ap[i].ssid, ap[i].password);
+      int retry = 0;
+      while (WiFi.status() != WL_CONNECTED && retry < 20) {
+        delay(500);
+        Serial.print(".");
+        retry++;
+      }
+
+      if(WiFi.status() == WL_CONNECTED){
+        mqtt_server = ap[i].mqtt_server;
+        Serial.println("");
+        Serial.println("WiFi genoprettet!");
+        Serial.print("IP: ");
+        Serial.println(WiFi.localIP());
+        rssi = WiFi.RSSI();
+        Serial.print("RSSI: ");
+        Serial.println(rssi);
+        return;
+      }
+    }
+
+    Serial.println("Kunne ikke genoprette WiFi. Prøver igen senere.");
+  }
+}
+
+
+// -----------------------------------------
+// LOOP
+// -----------------------------------------
 void loop() {
   unsigned long currentMillis = millis();
-  //Serial.println(currentMillis);
-  if (!client.connected()) {
-    ESP.wdtDisable();
-    reconnect();
-    ESP.wdtEnable(10000);
+
+  check_wifi_connection();  // <-- Tjek WiFi først
+
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!client.connected()) {
+      ESP.wdtDisable();
+      reconnect();
+      ESP.wdtEnable(10000);
+    }
+    client.loop();
+  } else {
+    Serial.println("Ingen WiFi – venter før næste forsøg...");
+    delay(2000);
   }
-  client.loop();
 
   if (currentMillis - previousMillis >= interval) {
     previousMillis = currentMillis;
     send_messure_data();
   }
+
   ESP.wdtFeed();
 }
