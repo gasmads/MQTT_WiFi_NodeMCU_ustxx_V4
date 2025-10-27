@@ -12,18 +12,20 @@ static const uint8_t D9   = 3;
 static const uint8_t D10  = 1;
 */
 
+//#define Dallas_DS18B20  // Is there a DS18B20 attached
+//#define Sensirion_SHT21 // Is there a SHT21, HTU21 attached
+#define Adafruit_AHT0     // Is there a AHT10, 20 or 30 attached
 
-#define Dallas_DS18B20  // Is there a DS18B20 attached
-//#define Sensirion_SHT21             // Is there a SHT21, HTU21, 
 #include "config.h"
 #include <ESP8266WiFi.h>
 #include <PubSubClient.h>
 #include <Streaming.h>
 #include <OneWire.h>
-#include <DallasTemperature.h>
-
 #include <Wire.h>
+
+#include <DallasTemperature.h>
 #include <SHT2x.h>
+#include <Adafruit_AHTX0.h>
 
 
 #define R0 2            // Relay 0 D4
@@ -56,6 +58,10 @@ PubSubClient client(espClient);
   SHT2x sht;
 #endif
 
+#ifdef Adafruit_AHT0
+  Adafruit_AHTX0 aht;
+#endif
+
 void setup() {
   // setup serial port
   Serial.begin(115200);
@@ -75,12 +81,23 @@ void setup() {
   #ifdef Sensirion_SHT21
     Wire.begin(D2, D1);  // SDA, SCL
   #endif
+  #ifdef Adafruit_AHT0
+    Wire.begin(D2, D1);  // SDA, SCL
+    if (!aht.begin()) {
+      Serial.println("Kunne ikke finde AHT20 sensor!");
+      while (1) delay(10);
+    }
+    Serial.println("AHT20 sensor fundet");
+  #endif
   ESP.wdtEnable(10000);
 }
 
 void setup_wifi() {
   delay(10);
- 
+  // Sæt hostnavn FØR WiFi forbindes
+  //WiFi.setHostname(hostname);  // ESP32
+  WiFi.hostname(hostname); // ESP8266
+
   // We start by connecting to a WiFi network
 
   for(int i=0; i<(sizeof(ap)/sizeof(ap[0])); i++){
@@ -108,9 +125,11 @@ void setup_wifi() {
   rssi = WiFi.RSSI();
   Serial.print("RSSI:");
   Serial.println(rssi);
+  Serial.print("Hostname: ");
+  Serial.println(WiFi.hostname());
 }
 
-
+/*
 #ifdef Dallas_DS18B20
   float getTemperature() {
     float temp;
@@ -122,6 +141,7 @@ void setup_wifi() {
     return temp;
   }
 #endif
+*/
 
 void callback(char* topic, byte* payload, unsigned int length) {
   char message_buff[100];
@@ -140,35 +160,7 @@ void callback(char* topic, byte* payload, unsigned int length) {
   String strTopic = String(topic);
   Serial.println("Payload: " + msgString);
 
- /* if(strTopic.substring(strTopic.lastIndexOf('R')) == "Relay1"){
-    Serial.println("Relay1");
-    if(msgString=="On")
-      digitalWrite(R0, LOW);
-    if(msgString=="Off")   
-      digitalWrite(R0, HIGH);
-  }
-  else if(strTopic.substring(strTopic.lastIndexOf('R')) == "Relay2"){
-    Serial.println("Relay2");
-    if(msgString=="On")
-      digitalWrite(R1, LOW);
-    if(msgString=="Off")   
-      digitalWrite(R1, HIGH);
-  }
-  else if(strTopic.substring(strTopic.lastIndexOf('R')) == "Relay3"){
-    Serial.println("Relay3");
-    if(msgString=="On")
-      digitalWrite(R2, LOW);
-    if(msgString=="Off")   
-      digitalWrite(R2, HIGH);
-  }
-  else if(strTopic.substring(strTopic.lastIndexOf('R')) == "Relay4"){
-    Serial.println("Relay4");
-    if(msgString=="On")
-      digitalWrite(R3, LOW);
-    if(msgString=="Off")   
-      digitalWrite(R3, HIGH);
-  }
-*/
+ 
   switch (msgString[0]){
     case '0':     //Det er et alle kald
     if(msgString[2]=='1'){
@@ -218,6 +210,22 @@ void send_messure_data(){
     Serial.println(humidity, 1);*/
   #endif
 
+  #ifdef Adafruit_AHT0
+    sensors_event_t humidity, temp;
+    aht.getEvent(&humidity, &temp);  // læs målingerne
+
+    char tempString[8];
+    dtostrf(temp.temperature, 1, 2, tempString);
+   // client.publish(mqtt_topic_temp, tempString);
+
+    char humString[8];
+    dtostrf(humidity.relative_humidity, 1, 2, humString);
+   // client.publish(mqtt_topic_hum, humString);
+
+    //Serial.print("Temp: "); Serial.print(temp.temperature); Serial.print(" °C\t");
+    //Serial.print("Fugt: "); Serial.print(humidity.relative_humidity); Serial.println(" %");
+  #endif
+
   readingIn = analogRead(AnalogIn);    // read the input pin
   rssi = WiFi.RSSI();
   // Convert data to JSON string 
@@ -231,6 +239,11 @@ void send_messure_data(){
     "\"temperature\": \"" + String(temperature) + "\","
     "\"humidity\": \"" + String(humidity) + "\","
     #endif
+
+  #ifdef Adafruit_AHT0
+    "\"temperature\": \"" + tempString + "\","
+    "\"humidity\": \"" + humString + "\","
+  #endif
   "\"analog\": \"" + String(readingIn) + "\","
   "\"relay_1\": \"" + digitalRead(R0) + "\","
   "\"relay_2\": \"" + digitalRead(R1) + "\"}";
@@ -255,7 +268,7 @@ void reconnect() {
     Serial.print("Attempting MQTT connection...");
     // Attempt to connect
     Serial.println (mqtt_username);
-    Serial.println (mqtt_password);
+    //Serial.println (mqtt_password);
     if (client.connect(mqtt_id, mqtt_username, mqtt_password)) {
       Serial.println("connected");
       client.subscribe(mqtt_subscribe);  
