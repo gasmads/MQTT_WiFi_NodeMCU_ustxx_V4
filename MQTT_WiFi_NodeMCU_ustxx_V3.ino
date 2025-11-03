@@ -14,7 +14,7 @@ static const uint8_t D10  = 1;
 
 //#define Dallas_DS18B20  // Is there a DS18B20 attached
 //#define Sensirion_SHT21 // Is there a SHT21, HTU21 attached
-#define Adafruit_AHT0     // Is there a AHT10, 20 or 30 attached
+//#define Adafruit_AHT0     // Is there a AHT10, 20 or 30 attached
 
 #include "config.h"
 #include <ESP8266WiFi.h>
@@ -164,11 +164,19 @@ void callback(char* topic, byte* payload, unsigned int length) {
     break;
 
     case '1':
-      digitalWrite(R0, msgString[2]=='1' ? HIGH : LOW);
+      if(msgString[2]=='1'){
+        digitalWrite(R0, HIGH);
+      } else {
+        digitalWrite(R0, LOW);
+      }
     break;
 
     case '2':
-      digitalWrite(R1, msgString[2]=='1' ? HIGH : LOW);
+      if(msgString[2]=='1'){
+        digitalWrite(R1, HIGH);
+      } else {
+        digitalWrite(R1, LOW);
+      }    
     break;
   }
 
@@ -181,9 +189,15 @@ void callback(char* topic, byte* payload, unsigned int length) {
 // -----------------------------------------
 void send_messure_data(){
   #ifdef Dallas_DS18B20
+    float temp;
+    do {
+      DS18B20.requestTemperatures(); 
+      temp = DS18B20.getTempCByIndex(0);
+      delay(100);
+    } while (temp == 85.0 || temp == (-127.0));
+
     char result[8];
-    float temperature = getTemperature();
-    dtostrf(temperature, 6, 2, result);
+    dtostrf(temp, 6, 2, result);
   #endif
   
   #ifdef Sensirion_SHT21
