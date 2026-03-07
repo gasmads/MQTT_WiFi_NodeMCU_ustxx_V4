@@ -12,7 +12,7 @@ static const uint8_t D9   = 3;
 static const uint8_t D10  = 1;
 */
 
-//#define Dallas_DS18B20  // Is there a DS18B20 attached
+#define Dallas_DS18B20  // Is there a DS18B20 attached
 //#define Sensirion_SHT21 // Is there a SHT21, HTU21 attached
 //#define Adafruit_AHT0     // Is there a AHT10, 20 or 30 attached
 
@@ -157,6 +157,7 @@ void callback(char* topic, byte* payload, unsigned int length) {
       if(msgString[2]=='1'){
         digitalWrite(R0, HIGH);
         digitalWrite(R1, HIGH);
+        Serial.println("Tænd");
       } else {
         digitalWrite(R0, LOW);
         digitalWrite(R1, LOW);
@@ -189,15 +190,15 @@ void callback(char* topic, byte* payload, unsigned int length) {
 // -----------------------------------------
 void send_messure_data(){
   #ifdef Dallas_DS18B20
-    float temp;
+    float temperature;
     do {
       DS18B20.requestTemperatures(); 
-      temp = DS18B20.getTempCByIndex(0);
+      temperature = DS18B20.getTempCByIndex(0);
       delay(100);
-    } while (temp == 85.0 || temp == (-127.0));
+    } while (temperature == 85.0 || temperature == (-127.0));
 
     char result[8];
-    dtostrf(temp, 6, 2, result);
+    dtostrf(temperature, 6, 2, result);
   #endif
   
   #ifdef Sensirion_SHT21
