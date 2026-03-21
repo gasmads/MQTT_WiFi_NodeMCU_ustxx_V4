@@ -20,6 +20,7 @@ static const uint8_t D10  = 1;
 #include <Streaming.h>
 #include <OneWire.h>
 #include <Wire.h>
+#include <EEPROM.h>
 
 #include <DallasTemperature.h>
 #include <SHT2x.h>
@@ -32,13 +33,21 @@ static const uint8_t D10  = 1;
 #define ONE_WIRE_BUS 4
 #define MQTT_MAX_PACKET_SIZE 256
 
-const int AnalogIn  = A0;
+#define EEPROM_SIZE 16
+#define EEPROM_ADDR_RESTART_COUNTER 0
+#define MAX_WIFI_RECONNECT_ATTEMPTS 10
+#define WIFI_RETRY_PER_AP 20
+#define WIFI_RETRY_PER_AP_RECONNECT 30
+
+const int AnalogIn = A0;
 int readingIn = 0;
-const char* mqtt_server;
+const char* mqtt_server = nullptr;
 
 unsigned long previousMillis = 0;
 long rssi;
 const long interval = 60000;
+
+uint32_t restartCounter = 0;
 
 WiFiClient espClient;
 PubSubClient client(espClient);
@@ -58,24 +67,127 @@ Adafruit_AHTX0 aht;
 
 
 // -----------------------------------------
+// EEPROM restart counter helpers
+// -----------------------------------------
+void loadRestartCounter() {
+  EEPROM.begin(EEPROM_SIZE);
+  EEPROM.get(EEPROM_ADDR_RESTART_COUNTER, restartCounter);
+
+  if (restartCounter == 0xFFFFFFFF) {
+    restartCounter = 0;
+    EEPROM.put(EEPROM_ADDR_RESTART_COUNTER, restartCounter);
+    EEPROM.commit();
+  }
+
+  Serial.print("Restart counter loaded: ");
+  Serial.println(restartCounter);
+}
+
+void saveRestartCounter() {
+  EEPROM.put(EEPROM_ADDR_RESTART_COUNTER, restartCounter);
+  EEPROM.commit();
+}
+
+void incrementRestartCounter() {
+  restartCounter++;
+  saveRestartCounter();
+
+  Serial.print("Restart counter: ");
+  Serial.println(restartCounter);
+}
+
+
+// -----------------------------------------
+// Force restart with counter update
+// -----------------------------------------
+void restartDevice(const char* reason) {
+  Serial.println(reason);
+  incrementRestartCounter();
+  delay(200);
+  ESP.restart();
+}
+
+
+// -----------------------------------------
+// Try WiFi connection with limited attempts
+// -----------------------------------------
+bool connectToWifiWithLimit(uint8_t retryPerAp) {
+
+  int apCount = sizeof(ap) / sizeof(ap[0]);
+  int reconnectAttempts = 0;
+  int apIndex = 0;
+
+  WiFi.hostname(hostname);
+
+  while (reconnectAttempts < MAX_WIFI_RECONNECT_ATTEMPTS) {
+
+    Serial.println();
+    Serial.print("WiFi forsøg ");
+    Serial.print(reconnectAttempts + 1);
+    Serial.print(" af ");
+    Serial.println(MAX_WIFI_RECONNECT_ATTEMPTS);
+
+    Serial.print("Connecting to ");
+    Serial.println(ap[apIndex].ssid);
+
+    WiFi.begin(ap[apIndex].ssid, ap[apIndex].password);
+
+    int retry = 0;
+    while (WiFi.status() != WL_CONNECTED && retry < retryPerAp) {
+      delay(500);
+      Serial.print(".");
+      retry++;
+      ESP.wdtFeed();
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+      mqtt_server = ap[apIndex].mqtt_server;
+
+      Serial.println("");
+      Serial.println("WiFi connected");
+      Serial.println(WiFi.localIP());
+
+      rssi = WiFi.RSSI();
+
+      Serial.print("RSSI: ");
+      Serial.println(rssi);
+
+      Serial.print("Hostname: ");
+      Serial.println(WiFi.hostname());
+
+      return true;
+    }
+
+    Serial.println("");
+    Serial.println("Forbindelse fejlede.");
+
+    reconnectAttempts++;
+    apIndex++;
+    if (apIndex >= apCount) {
+      apIndex = 0;
+    }
+  }
+
+  return false;
+}
+
+
+// -----------------------------------------
 // SETUP
 // -----------------------------------------
 void setup() {
 
   Serial.begin(115200);
 
-  setup_wifi();
+  loadRestartCounter();
+
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  WiFi.setAutoReconnect(true);
+  WiFi.persistent(true);
 
 #ifdef Dallas_DS18B20
   DS18B20.begin();
 #endif
-
-  client.setServer(mqtt_server, 1883);
-  client.setKeepAlive(30);
-  client.setSocketTimeout(10);
-  client.setCallback(callback);
-
-  WiFi.setSleepMode(WIFI_NONE_SLEEP);
 
   pinMode(R0, OUTPUT);
   pinMode(R1, OUTPUT);
@@ -99,56 +211,15 @@ void setup() {
 #endif
 
   ESP.wdtEnable(10000);
-}
 
-
-// -----------------------------------------
-// WiFi Setup
-// -----------------------------------------
-void setup_wifi() {
-
-  delay(10);
-
-  WiFi.hostname(hostname);
-
-  for(int i=0; i<(sizeof(ap)/sizeof(ap[0])); i++){
-
-    Serial.println();
-    Serial.print("Connecting to ");
-    Serial.println(ap[i].ssid);
-
-    WiFi.begin(ap[i].ssid, ap[i].password);
-
-    int retry = 0;
-
-    while (WiFi.status() != WL_CONNECTED && retry < 20) {
-
-      delay(500);
-      Serial.print(".");
-      retry++;
-    }
-
-    if(WiFi.status() == WL_CONNECTED ){
-
-      mqtt_server = ap[i].mqtt_server;
-      break;
-    }
+  if (!connectToWifiWithLimit(WIFI_RETRY_PER_AP)) {
+    restartDevice("WiFi kunne ikke forbindes ved opstart. Genstarter...");
   }
 
-  Serial.println("");
-  Serial.println("WiFi connected");
-  Serial.println(WiFi.localIP());
-
-  rssi = WiFi.RSSI();
-
-  Serial.print("RSSI:");
-  Serial.println(rssi);
-
-  Serial.print("Hostname: ");
-  Serial.println(WiFi.hostname());
-
-  WiFi.setAutoReconnect(true);
-  WiFi.persistent(true);
+  client.setServer(mqtt_server, 1883);
+  client.setKeepAlive(30);
+  client.setSocketTimeout(10);
+  client.setCallback(callback);
 }
 
 
@@ -164,8 +235,7 @@ void callback(char* topic, byte* payload, unsigned int length) {
   Serial.print(topic);
   Serial.print("] ");
 
-  for (int i = 0; i < length; i++) {
-
+  for (unsigned int i = 0; i < length && i < sizeof(message_buff) - 1; i++) {
     message_buff[i] = payload[i];
     x++;
   }
@@ -176,33 +246,33 @@ void callback(char* topic, byte* payload, unsigned int length) {
 
   Serial.println("Payload: " + msgString);
 
-  switch (msgString[0]){
+  switch (msgString[0]) {
 
     case '0':
-      if(msgString[2]=='1'){
+      if (msgString[2] == '1') {
         digitalWrite(R0, HIGH);
         digitalWrite(R1, HIGH);
       } else {
         digitalWrite(R0, LOW);
         digitalWrite(R1, LOW);
       }
-    break;
+      break;
 
     case '1':
-      if(msgString[2]=='1'){
+      if (msgString[2] == '1') {
         digitalWrite(R0, HIGH);
       } else {
         digitalWrite(R0, LOW);
       }
-    break;
+      break;
 
     case '2':
-      if(msgString[2]=='1'){
+      if (msgString[2] == '1') {
         digitalWrite(R1, HIGH);
       } else {
         digitalWrite(R1, LOW);
       }
-    break;
+      break;
   }
 
   send_messure_data();
@@ -212,10 +282,9 @@ void callback(char* topic, byte* payload, unsigned int length) {
 // -----------------------------------------
 // Send data
 // -----------------------------------------
-void send_messure_data(){
+void send_messure_data() {
 
 #ifdef Dallas_DS18B20
-
   float temperature;
 
   do {
@@ -223,27 +292,27 @@ void send_messure_data(){
     temperature = DS18B20.getTempCByIndex(0);
     delay(100);
   } while (temperature == 85.0 || temperature == (-127.0));
-
 #endif
 
   readingIn = analogRead(AnalogIn);
   rssi = WiFi.RSSI();
 
   String json =
-  "{"
-  "\"temperature\": \"" + String(temperature) + "\","
-  "\"rssi\": \"" + String(rssi) + "\","
-  "\"analog\": \"" + String(readingIn) + "\","
-  "\"relay_1\": \"" + digitalRead(R0) + "\","
-  "\"relay_2\": \"" + digitalRead(R1) + "\"}";
+    "{"
+    "\"temperature\": " + String(temperature) + ","
+    "\"rssi\": " + String(rssi) + ","
+    "\"analog\": " + String(readingIn) + ","
+    "\"restart_counter\": " + String(restartCounter) + ","
+    "\"relay_1\": " + String(digitalRead(R0)) + ","
+    "\"relay_2\": " + String(digitalRead(R1)) +
+    "}";
 
-  char jsonChar[200];
-  json.toCharArray(jsonChar, json.length()+1);
+  char jsonChar[220];
+  json.toCharArray(jsonChar, sizeof(jsonChar));
 
-  if(client.publish(mqtt_topic, jsonChar)){
+  if (client.publish(mqtt_topic, jsonChar)) {
     Serial.println(json);
-  }
-  else{
+  } else {
     Serial.println("Ikke sendt (MQTT-fejl)");
   }
 }
@@ -263,7 +332,6 @@ void reconnect() {
       Serial.println("connected");
 
       client.subscribe(mqtt_subscribe);
-
       send_messure_data();
 
     } else {
@@ -291,41 +359,17 @@ void check_wifi_connection() {
   WiFi.disconnect();
   delay(100);
 
-  for(int i=0; i<(sizeof(ap)/sizeof(ap[0])); i++){
+  if (connectToWifiWithLimit(WIFI_RETRY_PER_AP_RECONNECT)) {
+    client.setServer(mqtt_server, 1883);
 
-    Serial.print("Forbinder til ");
-    Serial.println(ap[i].ssid);
+    Serial.println("WiFi genoprettet!");
+    Serial.println(WiFi.localIP());
 
-    WiFi.begin(ap[i].ssid, ap[i].password);
-
-    int retry = 0;
-
-    while (WiFi.status() != WL_CONNECTED && retry < 30) {
-
-      delay(500);
-      Serial.print(".");
-      retry++;
-
-      ESP.wdtFeed();
-    }
-
-    if(WiFi.status() == WL_CONNECTED){
-
-      mqtt_server = ap[i].mqtt_server;
-
-      Serial.println("");
-      Serial.println("WiFi genoprettet!");
-      Serial.println(WiFi.localIP());
-
-      rssi = WiFi.RSSI();
-
-      client.setServer(mqtt_server, 1883);
-
-      return;
-    }
+    rssi = WiFi.RSSI();
+    return;
   }
 
-  Serial.println("WiFi reconnect fejlede.");
+  restartDevice("Maks. antal WiFi reconnect-forsøg nået. Genstarter...");
 }
 
 
@@ -341,7 +385,6 @@ void loop() {
   if (WiFi.status() == WL_CONNECTED) {
 
     if (!client.connected()) {
-
       ESP.wdtDisable();
       reconnect();
       ESP.wdtEnable(10000);
@@ -351,15 +394,14 @@ void loop() {
 
   } else {
 
-    Serial.println("Ingen WiFi – venter...");
+    Serial.println("Ingen WiFi - venter...");
     delay(2000);
   }
 
   if (currentMillis - previousMillis >= interval) {
-
     previousMillis = currentMillis;
 
-    if(client.connected()){
+    if (client.connected()) {
       send_messure_data();
     }
   }
